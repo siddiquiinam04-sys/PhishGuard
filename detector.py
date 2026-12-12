@@ -146,7 +146,7 @@ def analyze_url(url):
     # 14. Risk classification
     if score >= 70:
         status = "High Risk"
-    elif score >= 35:
+    elif score >= 25:
         status = "Suspicious"
     else:
         status = "Low Risk"
