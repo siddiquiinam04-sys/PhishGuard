@@ -29,6 +29,7 @@ st.caption("URL analysis • Domain reputation • Threat-intelligence evidence"
 records = get_scans()
 df = pd.DataFrame(records)
 
+
 def show_source_report(title, report):
     st.markdown(f"**{title}**")
     status = report.get("status", "unknown")
@@ -37,7 +38,10 @@ def show_source_report(title, report):
         if stats:
             cols = st.columns(5)
             for col, key in zip(cols, ["malicious", "suspicious", "harmless", "undetected", "timeout"]):
-                col.metric(key.title(), stats.get(key, 0))
+                if key in stats:
+                    col.metric(key.title(), stats[key])
+                else:
+                    col.metric(key.title(), "N/A")
             if report.get("last_analysis_date"):
                 st.caption(f"Last analysis Unix timestamp: {report['last_analysis_date']}")
         elif "matched" in report:
@@ -47,8 +51,11 @@ def show_source_report(title, report):
                     st.write(f"- {match.get('threat_type')} / {match.get('platform_type')}")
             else:
                 st.success("No match returned by this lookup.")
+        else:
+            st.warning("The provider returned success without usable report details.")
     else:
         st.warning(f"{status.replace('_', ' ').title()}: {report.get('message', 'No details returned.')}")
+
 
 if page == "Overview":
     st.subheader("Security overview")
@@ -56,9 +63,9 @@ if page == "Overview":
     counts = df["verdict"].value_counts().to_dict() if total and "verdict" in df else {}
     cols = st.columns(4)
     cols[0].metric("Total scans", total)
-    cols[1].metric("High Risk", counts.get("High Risk", 0))
+    cols[1].metric("Threat detected", counts.get("Threat Detected", 0))
     cols[2].metric("Suspicious", counts.get("Suspicious", 0))
-    cols[3].metric("Insufficient Data", counts.get("Insufficient Data", 0))
+    cols[3].metric("Inconclusive", counts.get("Inconclusive", 0))
     st.divider()
     if total:
         st.subheader("Recent scan activity")
@@ -94,11 +101,11 @@ elif page == "URL Scanner":
             st.write(f"**Scheme:** `{analysis['scheme'].upper()}`")
             st.divider()
 
-            if verdict["verdict"] == "High Risk":
+            if verdict["verdict"] == "Threat Detected":
                 st.error(f"## {verdict['verdict']}\n\n{verdict['explanation']}")
             elif verdict["verdict"] == "Suspicious":
                 st.warning(f"## {verdict['verdict']}\n\n{verdict['explanation']}")
-            elif verdict["verdict"] == "Low Observed Risk":
+            elif verdict["verdict"] == "No Threat Detected":
                 st.success(f"## {verdict['verdict']}\n\n{verdict['explanation']}")
             else:
                 st.info(f"## {verdict['verdict']}\n\n{verdict['explanation']}")
@@ -135,11 +142,11 @@ elif page == "URL Scanner":
                 })
 
             st.success("Scan and source evidence saved to local SQLite history.")
-
             st.info(
-                "Interpretation: High Risk means a configured source returned a positive threat signal. "
-                "Low Observed Risk means the configured checks completed without a known match; it does not mean guaranteed safe. "
-                "Insufficient Data means one or more checks were missing, unavailable, or had no report."
+                "Interpretation: Threat Detected means Google Safe Browsing matched the submitted URL. "
+                "Suspicious means VirusTotal returned a positive reputation signal for the URL and/or domain. "
+                "No Threat Detected means all configured checks completed without a known match; it is not a safety guarantee. "
+                "Inconclusive means one or more checks did not return usable evidence."
             )
 
 elif page == "Scan History":
