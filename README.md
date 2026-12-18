@@ -2,25 +2,25 @@
 
 PhishGuard is a student cybersecurity project that combines URL parsing, VirusTotal URL/domain reputation reports, Google Safe Browsing URL threat-list checks, and a local SQLite evidence history.
 
-## What changed in version 2
+## Current capabilities
 
-- Removed the arbitrary 0–100 heuristic score. Structural URL features are shown as observations, not treated as proof.
-- Looks up the exact submitted URL and its registered domain separately in VirusTotal.
+- Analyzes URL structure and extracts hostname, registered domain, and subdomain.
+- Looks up the exact submitted URL and registered domain separately in VirusTotal.
 - Checks the submitted URL against Google Safe Browsing threat lists.
-- Uses explicit verdict rules and an **Insufficient Data** state.
-- Saves source responses, local observations, timestamps, hostname, and registered domain.
-- Adds automated offline tests.
+- Preserves provider responses and separates URL-level evidence from domain-level evidence.
+- Uses conservative verdicts rather than an arbitrary numerical risk score.
+- Stores scan history locally in SQLite and includes offline automated tests.
 
-## Verdict rules
+## Verdict definitions
 
-| Verdict | Evidence rule |
+| Verdict | Meaning |
 |---|---|
-| High Risk | Google Safe Browsing returns a threat match, or VirusTotal reports one or more malicious detections for the URL/domain |
-| Suspicious | VirusTotal reports one or more suspicious detections and no stronger malicious match was returned |
-| Low Observed Risk | URL and domain reputation lookups complete, Safe Browsing completes, and no known matches are returned |
-| Insufficient Data | Required sources are not configured, unavailable, rate-limited, or no existing report is available |
+| Threat Detected | Google Safe Browsing returned a threat-list match for the submitted URL. |
+| Suspicious | VirusTotal returned one or more malicious or suspicious detections for the exact URL and/or registered domain. The affected scope is shown separately. |
+| No Threat Detected | All configured checks returned usable results without a known match. This is not a guarantee that the URL is safe. |
+| Inconclusive | One or more required sources were unavailable, incomplete, or had no usable report. |
 
-**Important:** Low Observed Risk is not a guarantee of safety. A zero-detection report does not prove a URL is benign. VirusTotal counts are detections from participating engines, not a calibrated probability.
+**Important interpretation:** VirusTotal detections are third-party engine results, not a calibrated probability or independent proof. A domain-level detection is attributed to the registered domain; it does not automatically establish that every URL on that domain is malicious. A Google Safe Browsing match is shown as a URL threat-list match. No automated lookup can guarantee that a URL is safe.
 
 ## Technologies
 
@@ -68,12 +68,6 @@ python -m streamlit run app.py
 pytest -q
 ```
 
-Optional live VirusTotal connectivity check:
-
-```powershell
-python test_virustotal.py
-```
-
 ## API behavior
 
 - VirusTotal integration retrieves existing URL and domain reports. It does not submit or rescan URLs.
@@ -101,17 +95,16 @@ PhishGuard/
 ├── database.py
 ├── test_detector.py
 ├── test_risk_engine.py
-├── test_virustotal.py
+├── test_api_clients.py
+├── test_database.py
 ├── requirements.txt
-├── .env.example
-├── .gitignore
-└── README.md
+└── .env.example
 ```
 
 ## Limitations
 
-- Reputation depends on the coverage, freshness, quotas, and availability of external providers.
-- Domain reputation is not the same as URL/path reputation.
+- Reputation depends on provider coverage, freshness, quotas, and availability.
+- Domain reputation is not the same as exact URL/path reputation.
 - Google Safe Browsing's lookup is URL-oriented; the separate domain reputation view is supplied by VirusTotal.
 - Structural URL observations can produce false positives and are not proof of phishing.
-- This is an educational project, not a replacement for a commercial secure web gateway, endpoint protection, or incident-response process.
+- This educational project is not a replacement for a commercial secure web gateway, endpoint protection, or incident-response process.
