@@ -1,8 +1,14 @@
+"""Run manually after setting VT_API_KEY in .env."""
+from detector import analyze_url
+from virustotal import check_url_and_domain
 
-from virustotal import check_url
+target = "https://www.google.com/"
+analysis = analyze_url(target)
+if not analysis["valid"]:
+    raise SystemExit(analysis["error"])
 
-result = check_url("https://google.com")
-
-print("\nVirusTotal Test Result")
-print("----------------------")
-print(result)
+print(check_url_and_domain(
+    analysis["submitted_url"],
+    analysis["registered_domain"],
+    analysis["is_ip"],
+))

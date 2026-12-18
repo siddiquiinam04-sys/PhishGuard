@@ -1,491 +1,184 @@
-
-import streamlit as st
+import json
 import pandas as pd
+import streamlit as st
 
-from virustotal import check_url
 from detector import analyze_url
+from virustotal import check_url_and_domain
+from safe_browsing import check_safe_browsing
+from risk_engine import determine_verdict
 from database import create_table, save_scan, get_scans, delete_scan
 
-
-# ==================================================
-# 1. INITIALIZATION
-# ==================================================
-
-st.set_page_config(
-    page_title="PhishGuard | URL Security",
-    page_icon="🛡️",
-    layout="wide"
-)
-
+st.set_page_config(page_title="PhishGuard | Threat Intelligence", page_icon="🛡️", layout="wide")
 create_table()
-
-
-# ==================================================
-# 2. CUSTOM STYLING
-# ==================================================
 
 st.markdown("""
 <style>
-.stApp {
-    background: #0b1120;
-    color: #e5e7eb;
-}
-
-.block-container {
-    padding-top: 2rem;
-}
-
-[data-testid="stMetric"] {
-    background: #151f33;
-    padding: 18px;
-    border-radius: 12px;
-    border: 1px solid #263653;
-}
-
-div.stButton > button {
-    background: #087eeb;
-    color: white;
-    border-radius: 8px;
-    border: none;
-    height: 45px;
-    font-weight: bold;
-}
+.stApp { background: #0b1120; color: #e5e7eb; }
+.block-container { padding-top: 1.8rem; }
+[data-testid="stMetric"] { background: #151f33; padding: 16px; border-radius: 12px; border: 1px solid #263653; }
 </style>
 """, unsafe_allow_html=True)
 
-
-# ==================================================
-# 3. SIDEBAR NAVIGATION
-# ==================================================
-
 st.sidebar.title("🛡️ PhishGuard")
-st.sidebar.caption("URL Threat Detection System")
+st.sidebar.caption("Evidence-based URL and domain intelligence")
+page = st.sidebar.radio("Navigation", ["Overview", "URL Scanner", "Scan History"])
 
-page = st.sidebar.radio(
-    "Navigation",
-    ["Overview", "URL Scanner", "Scan History"]
-)
+st.title("🛡️ PhishGuard")
+st.caption("URL analysis • Domain reputation • Threat-intelligence evidence")
 
+records = get_scans()
+df = pd.DataFrame(records)
 
-# ==================================================
-# 4. DASHBOARD HEADER
-# ==================================================
-
-st.title("🛡️ PhishGuard Security Dashboard")
-
-st.caption(
-    "Rule-based phishing detection with VirusTotal threat intelligence"
-)
-
-
-# ==================================================
-# 5. DATABASE RECORDS
-# ==================================================
-
-records = get_scans(include_virustotal=True)
-
-df = pd.DataFrame(
-    records,
-    columns=[
-        "ID",
-        "URL",
-        "Score",
-        "Status",
-        "Scanned At",
-        "VT Malicious",
-        "VT Suspicious",
-        "VT Harmless",
-        "VT Undetected"
-    ]
-)
-
-
-# ==================================================
-# 6. SECURITY STATISTICS
-# ==================================================
-
-total = len(records)
-
-low_risk = sum(
-    record[3] == "Low Risk"
-    for record in records
-)
-
-suspicious = sum(
-    record[3] == "Suspicious"
-    for record in records
-)
-
-high_risk = sum(
-    record[3] == "High Risk"
-    for record in records
-)
-
-
-# ==================================================
-# PAGE 1: OVERVIEW
-# ==================================================
+def show_source_report(title, report):
+    st.markdown(f"**{title}**")
+    status = report.get("status", "unknown")
+    if status == "success":
+        stats = report.get("stats", {})
+        if stats:
+            cols = st.columns(5)
+            for col, key in zip(cols, ["malicious", "suspicious", "harmless", "undetected", "timeout"]):
+                col.metric(key.title(), stats.get(key, 0))
+            if report.get("last_analysis_date"):
+                st.caption(f"Last analysis Unix timestamp: {report['last_analysis_date']}")
+        elif "matched" in report:
+            if report["matched"]:
+                st.error("Threat match returned.")
+                for match in report.get("matches", []):
+                    st.write(f"- {match.get('threat_type')} / {match.get('platform_type')}")
+            else:
+                st.success("No match returned by this lookup.")
+    else:
+        st.warning(f"{status.replace('_', ' ').title()}: {report.get('message', 'No details returned.')}")
 
 if page == "Overview":
-
-    st.subheader("📊 Security Overview")
-
-    col1, col2, col3, col4 = st.columns(4)
-
-    col1.metric("Total Scans", total)
-    col2.metric("Low Risk", low_risk)
-    col3.metric("Suspicious", suspicious)
-    col4.metric("High Risk", high_risk)
-
+    st.subheader("Security overview")
+    total = len(records)
+    counts = df["verdict"].value_counts().to_dict() if total and "verdict" in df else {}
+    cols = st.columns(4)
+    cols[0].metric("Total scans", total)
+    cols[1].metric("High Risk", counts.get("High Risk", 0))
+    cols[2].metric("Suspicious", counts.get("Suspicious", 0))
+    cols[3].metric("Insufficient Data", counts.get("Insufficient Data", 0))
     st.divider()
-
-    st.subheader("Security Analytics")
-
-    if not df.empty:
-
-        chart_data = df["Status"].value_counts().reindex(
-            ["Low Risk", "Suspicious", "High Risk"],
-            fill_value=0
-        )
-
-        st.bar_chart(chart_data)
-
-        st.subheader("Recent Scan Activity")
-
-        st.dataframe(
-            df[
-                ["URL", "Score", "Status", "Scanned At"]
-            ].head(10),
-            use_container_width=True,
-            hide_index=True
-        )
-
+    if total:
+        st.subheader("Recent scan activity")
+        st.dataframe(df[["id", "url", "registered_domain", "verdict", "scanned_at"]].head(15),
+                     use_container_width=True, hide_index=True)
+        st.bar_chart(df["verdict"].value_counts())
     else:
-
-        st.info(
-            "No scans available. Open URL Scanner to begin."
-        )
-
-
-# ==================================================
-# PAGE 2: URL SCANNER
-# ==================================================
+        st.info("No scans yet. Open URL Scanner to perform your first analysis.")
 
 elif page == "URL Scanner":
-
-    st.subheader("🔍 Website Security Scanner")
-
-    url = st.text_input(
-        "Enter URL to analyze",
-        placeholder="https://example.com"
-    )
-
-    if st.button("🔍 Analyze URL"):
-
-        if not url.strip():
-
-            st.warning("Please enter a URL.")
-
+    st.subheader("URL and domain investigation")
+    st.warning("Do not open suspicious links in your browser. PhishGuard queries reputation APIs; it does not visit the submitted website.")
+    url = st.text_input("Enter a complete URL or hostname", placeholder="https://example.com/login")
+    if st.button("Analyze URL", type="primary", use_container_width=True):
+        analysis = analyze_url(url)
+        if not analysis["valid"]:
+            st.error(analysis["error"])
         else:
-
-            # LOCAL DETECTION
-            result = analyze_url(url)
-
-            if result["valid"]:
-
-                st.success("Local URL analysis completed!")
-
-                st.divider()
-
-                st.subheader("🛡️ Local Detection Results")
-
-                col1, col2 = st.columns(2)
-
-                col1.metric(
-                    "Risk Score",
-                    f'{result["score"]}/100'
+            with st.spinner("Checking URL and domain threat intelligence..."):
+                vt_results = check_url_and_domain(
+                    analysis["submitted_url"], analysis["registered_domain"], analysis["is_ip"]
                 )
-
-                col2.metric(
-                    "Risk Classification",
-                    result["status"]
-                )
-
-                st.progress(result["score"] / 100)
-
-                st.subheader("Detection Indicators")
-
-                for item in result["indicators"]:
-                    st.write("⚠️", item)
-
-                st.divider()
-
-                # VIRUSTOTAL LOOKUP
-                st.subheader("🌐 VirusTotal Intelligence")
-
-                vt_url = url.strip()
-
-                if not vt_url.lower().startswith(
-                    ("http://", "https://")
-                ):
-                    vt_url = "https://" + vt_url
-
-                with st.spinner(
-                    "Checking existing VirusTotal report..."
-                ):
-
-                    vt_result = check_url(vt_url)
-
-                # SAVE BOTH RESULTS TO DATABASE
-                save_scan(
-                    vt_url,
-                    result["score"],
-                    result["status"],
-                    vt_result
-                )
-
-                st.success("Scan saved to database!")
-
-                if vt_result["success"]:
-
-                    st.success(
-                        "VirusTotal report retrieved successfully!"
-                    )
-
-                    col1, col2, col3, col4 = st.columns(4)
-
-                    col1.metric(
-                        "Malicious",
-                        vt_result["malicious"]
-                    )
-
-                    col2.metric(
-                        "Suspicious",
-                        vt_result["suspicious"]
-                    )
-
-                    col3.metric(
-                        "Harmless",
-                        vt_result["harmless"]
-                    )
-
-                    col4.metric(
-                        "Undetected",
-                        vt_result["undetected"]
-                    )
-
-                    st.caption(
-                        f'Total engine results: {vt_result["total"]}'
-                    )
-
-                    if vt_result["malicious"] > 0:
-
-                        st.error(
-                            "VirusTotal reports malicious detections. "
-                            "Treat this URL as potentially dangerous."
-                        )
-
-                    elif vt_result["suspicious"] > 0:
-
-                        st.warning(
-                            "VirusTotal reports suspicious detections."
-                        )
-
-                    else:
-
-                        st.info(
-                            "No malicious or suspicious detections "
-                            "were reported in this lookup."
-                        )
-
-                else:
-
-                    st.warning(
-                        "VirusTotal lookup unavailable: "
-                        + vt_result["error"]
-                    )
-
-                    st.caption(
-                        "Local detection results were saved. "
-                        "VirusTotal results are unavailable for this scan."
-                    )
-
-                st.divider()
-
-                st.caption(
-                    "PhishGuard combines local heuristic analysis "
-                    "with existing VirusTotal reports. "
-                    "Neither result guarantees that a URL is safe."
-                )
-
-            else:
-
-                st.error(
-                    "Invalid URL: " + result["indicators"][0]
-                )
-
-
-# ==================================================
-# PAGE 3: SCAN HISTORY
-# ==================================================
-
-elif page == "Scan History":
-
-    st.subheader("📋 Scan History")
-
-    st.caption(
-        "Review local detection and VirusTotal intelligence results."
-    )
-
-    if not df.empty:
-
-        # SEARCH
-        search_url = st.text_input(
-            "🔍 Search URL",
-            placeholder="Search website or domain..."
-        )
-
-        # RISK FILTER
-        risk_filter = st.selectbox(
-            "Filter by Risk Level",
-            [
-                "All",
-                "Low Risk",
-                "Suspicious",
-                "High Risk"
-            ]
-        )
-
-        filtered_df = df.copy()
-
-        if search_url:
-
-            filtered_df = filtered_df[
-                filtered_df["URL"].str.contains(
-                    search_url,
-                    case=False,
-                    na=False,
-                    regex=False
-                )
-            ]
-
-        if risk_filter != "All":
-
-            filtered_df = filtered_df[
-                filtered_df["Status"] == risk_filter
-            ]
-
-        st.divider()
-
-        st.metric(
-            "Matching Scans",
-            len(filtered_df)
-        )
-
-        if not filtered_df.empty:
-
-            # COLOR-CODED RISK STATUS
-            def color_risk(value):
-
-                if value == "Low Risk":
-
-                    return (
-                        "background-color: #14532d;"
-                        "color: #bbf7d0;"
-                    )
-
-                elif value == "Suspicious":
-
-                    return (
-                        "background-color: #78350f;"
-                        "color: #fef3c7;"
-                    )
-
-                elif value == "High Risk":
-
-                    return (
-                        "background-color: #7f1d1d;"
-                        "color: #fecaca;"
-                    )
-
-                return ""
-
-            styled_df = filtered_df.style.map(
-                color_risk,
-                subset=["Status"]
-            )
-
-            st.dataframe(
-                styled_df,
-                use_container_width=True,
-                hide_index=True
-            )
-
-            # CSV DOWNLOAD
-            csv_data = filtered_df.to_csv(
-                index=False
-            ).encode("utf-8")
-
-            st.download_button(
-                label="📥 Download Complete Scan Report",
-                data=csv_data,
-                file_name="phishguard_report.csv",
-                mime="text/csv"
-            )
+                sb_result = check_safe_browsing(analysis["submitted_url"])
+                verdict = determine_verdict(vt_results, sb_result)
+            save_scan(analysis["submitted_url"], analysis, vt_results, sb_result, verdict)
 
             st.divider()
+            st.subheader("Investigation summary")
+            st.write(f"**Submitted URL:** `{analysis['submitted_url']}`")
+            st.write(f"**Hostname:** `{analysis['hostname']}`")
+            st.write(f"**Registered domain:** `{analysis['registered_domain']}`")
+            st.write(f"**Subdomain:** `{analysis['subdomain'] or '(none)'}`")
+            st.write(f"**Scheme:** `{analysis['scheme'].upper()}`")
+            st.divider()
 
-            # DELETE SCAN
-            st.subheader("🗑️ Delete Scan")
+            if verdict["verdict"] == "High Risk":
+                st.error(f"## {verdict['verdict']}\n\n{verdict['explanation']}")
+            elif verdict["verdict"] == "Suspicious":
+                st.warning(f"## {verdict['verdict']}\n\n{verdict['explanation']}")
+            elif verdict["verdict"] == "Low Observed Risk":
+                st.success(f"## {verdict['verdict']}\n\n{verdict['explanation']}")
+            else:
+                st.info(f"## {verdict['verdict']}\n\n{verdict['explanation']}")
 
-            scan_ids = filtered_df["ID"].tolist()
+            st.markdown("**Why this verdict?**")
+            for reason in verdict["reasons"]:
+                st.write(f"- {reason}")
 
-            selected_id = st.selectbox(
-                "Select Scan ID to delete",
-                scan_ids
+            st.caption(f"Evidence category: {verdict['evidence_level']}. This is not a probability or guarantee.")
+
+            st.divider()
+            st.subheader("1. Exact URL reputation — VirusTotal")
+            show_source_report("URL report", vt_results["url_report"])
+
+            st.subheader("2. Registered-domain reputation — VirusTotal")
+            show_source_report(f"Domain report: {analysis['registered_domain']}", vt_results["domain_report"])
+
+            st.subheader("3. URL threat-list check — Google Safe Browsing")
+            show_source_report("Safe Browsing result", sb_result)
+
+            st.divider()
+            st.subheader("4. Local structural observations")
+            st.caption("These are explainable URL characteristics, not proof of malicious activity and not weighted into an arbitrary score.")
+            for item in analysis["indicators"]:
+                st.markdown(f"**{item['name']}**")
+                st.write(item["detail"])
+
+            with st.expander("Technical evidence (JSON)"):
+                st.json({
+                    "url_analysis": analysis,
+                    "virustotal": vt_results,
+                    "google_safe_browsing": sb_result,
+                    "verdict": verdict,
+                })
+
+            st.success("Scan and source evidence saved to local SQLite history.")
+
+            st.info(
+                "Interpretation: High Risk means a configured source returned a positive threat signal. "
+                "Low Observed Risk means the configured checks completed without a known match; it does not mean guaranteed safe. "
+                "Insufficient Data means one or more checks were missing, unavailable, or had no report."
             )
 
-            confirm_delete = st.checkbox(
-                "I confirm permanent deletion of this scan."
+elif page == "Scan History":
+    st.subheader("Investigation history")
+    if not df.empty:
+        query = st.text_input("Search URL or domain")
+        options = ["All"] + sorted(df["verdict"].dropna().unique().tolist())
+        selected = st.selectbox("Filter by verdict", options)
+        filtered = df.copy()
+        if query:
+            mask = (
+                filtered["url"].fillna("").str.contains(query, case=False, regex=False)
+                | filtered["registered_domain"].fillna("").str.contains(query, case=False, regex=False)
             )
-
-            if st.button("Delete Selected Scan"):
-
-                if confirm_delete:
-
-                    deleted = delete_scan(selected_id)
-
-                    if deleted:
-
-                        st.success(
-                            "Scan deleted successfully!"
-                        )
-
-                        st.rerun()
-
-                    else:
-
-                        st.error(
-                            "Scan could not be deleted."
-                        )
-
+            filtered = filtered[mask]
+        if selected != "All":
+            filtered = filtered[filtered["verdict"] == selected]
+        st.dataframe(
+            filtered[["id", "url", "hostname", "registered_domain", "verdict", "scanned_at"]],
+            use_container_width=True, hide_index=True
+        )
+        st.download_button(
+            "Download CSV report",
+            filtered.drop(columns=["local_indicators", "vt_url_report", "vt_domain_report", "safe_browsing_report"], errors="ignore").to_csv(index=False).encode("utf-8"),
+            file_name="phishguard_scan_history.csv",
+            mime="text/csv",
+        )
+        with st.expander("Delete a scan"):
+            scan_id = st.selectbox("Scan ID", filtered["id"].tolist())
+            confirm = st.checkbox("I understand this permanently deletes the selected scan.")
+            if st.button("Delete selected scan"):
+                if confirm:
+                    delete_scan(int(scan_id))
+                    st.success("Scan deleted.")
+                    st.rerun()
                 else:
-
-                    st.warning(
-                        "Please confirm before deleting."
-                    )
-
-        else:
-
-            st.warning(
-                "No scans match your search or filter."
-            )
-
+                    st.error("Confirm deletion first.")
     else:
-
         st.info("No scan history available.")
 
-
-# ==================================================
-# END OF PHISHGUARD APPLICATION
-# ==================================================
+st.sidebar.divider()
+st.sidebar.caption("Educational project. Do not use verdicts as the sole basis for security decisions.")

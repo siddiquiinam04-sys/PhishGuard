@@ -1,68 +1,84 @@
+"""VirusTotal v3 lookups for the exact URL and its registered domain.
 
-import os
+This module retrieves existing reports only. It does not submit or rescan URLs.
+"""
 import base64
+import os
+from datetime import datetime, timezone
+
 import requests
 from dotenv import load_dotenv
 
 load_dotenv()
-
-API_KEY = os.getenv("VT_API_KEY")
-
-BASE_URL = "https://www.virustotal.com/api/v3/urls"
+BASE_URL = "https://www.virustotal.com/api/v3"
+TIMEOUT = 20
 
 
-def check_url(url):
+def _request_report(path: str) -> dict:
+    api_key = os.getenv("VT_API_KEY", "").strip()
+    if not api_key:
+        return {"status": "not_configured", "message": "VT_API_KEY is not configured."}
 
-    if not API_KEY:
-        return {
-            "success": False,
-            "error": "VirusTotal API key not configured."
-        }
-
-    url_id = base64.urlsafe_b64encode(
-        url.encode()
-    ).decode().rstrip("=")
-
-    headers = {
-        "x-apikey": API_KEY,
-        "accept": "application/json"
-    }
-
+    headers = {"x-apikey": api_key, "accept": "application/json"}
     try:
-        response = requests.get(
-            f"{BASE_URL}/{url_id}",
-            headers=headers,
-            timeout=20
-        )
-
+        response = requests.get(f"{BASE_URL}/{path}", headers=headers, timeout=TIMEOUT)
         if response.status_code == 404:
-            return {
-                "success": False,
-                "error": "No existing VirusTotal report found."
-            }
-
+            return {"status": "not_found", "message": "VirusTotal has no existing report for this object."}
+        if response.status_code == 401:
+            return {"status": "error", "message": "VirusTotal rejected the API key (401 Unauthorized)."}
+        if response.status_code == 403:
+            return {"status": "error", "message": "VirusTotal denied this request (403 Forbidden); check API permissions or quota."}
+        if response.status_code == 429:
+            return {"status": "rate_limited", "message": "VirusTotal rate limit or quota reached (429)."}
         response.raise_for_status()
-
-        data = response.json()["data"]["attributes"]
-        stats = data.get("last_analysis_stats", {})
-
+        payload = response.json()
+        attrs = payload.get("data", {}).get("attributes", {})
+        stats = attrs.get("last_analysis_stats", {})
         return {
-            "success": True,
-            "malicious": stats.get("malicious", 0),
-            "suspicious": stats.get("suspicious", 0),
-            "harmless": stats.get("harmless", 0),
-            "undetected": stats.get("undetected", 0),
-            "total": sum(stats.values())
+            "status": "success",
+            "stats": {
+                "malicious": int(stats.get("malicious", 0)),
+                "suspicious": int(stats.get("suspicious", 0)),
+                "harmless": int(stats.get("harmless", 0)),
+                "undetected": int(stats.get("undetected", 0)),
+                "timeout": int(stats.get("timeout", 0)),
+            },
+            "last_analysis_date": attrs.get("last_analysis_date"),
+            "reputation": attrs.get("reputation"),
+            "categories": attrs.get("categories", {}),
+            "source": "VirusTotal",
         }
+    except requests.Timeout:
+        return {"status": "error", "message": "VirusTotal request timed out."}
+    except requests.RequestException as exc:
+        return {"status": "error", "message": f"VirusTotal network/API error: {exc}"}
+    except (ValueError, TypeError):
+        return {"status": "error", "message": "VirusTotal returned an unexpected response."}
 
-    except requests.exceptions.RequestException as error:
-        return {
-            "success": False,
-            "error": f"Connection or API error: {error}"
-        }
 
-    except (KeyError, ValueError):
-        return {
-            "success": False,
-            "error": "Unexpected VirusTotal response."
-        }
+def check_url(url: str) -> dict:
+    """Retrieve an existing URL report using its URL-safe base64 identifier."""
+    url_id = base64.urlsafe_b64encode(url.encode("utf-8")).decode("ascii").rstrip("=")
+    result = _request_report(f"urls/{url_id}")
+    result["object_type"] = "url"
+    return result
+
+
+def check_domain(domain: str) -> dict:
+    """Retrieve an existing registered-domain report."""
+    result = _request_report(f"domains/{domain}")
+    result["object_type"] = "domain"
+    return result
+
+
+def check_url_and_domain(url: str, domain: str, is_ip: bool = False) -> dict:
+    url_report = check_url(url)
+    domain_report = (
+        {"status": "not_applicable", "message": "The host is an IP address; domain reputation lookup was skipped."}
+        if is_ip else check_domain(domain)
+    )
+    return {
+        "url_report": url_report,
+        "domain_report": domain_report,
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+    }

@@ -1,150 +1,89 @@
-
+"""SQLite persistence for PhishGuard scan evidence."""
+import json
 import sqlite3
+from pathlib import Path
 
-DB_NAME = "phishguard.db"
+DB_NAME = Path(__file__).with_name("phishguard.db")
 
 
 def get_connection():
-    return sqlite3.connect(DB_NAME)
+    conn = sqlite3.connect(DB_NAME)
+    conn.row_factory = sqlite3.Row
+    return conn
 
 
 def create_table():
-
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS scans (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            url TEXT NOT NULL,
-            score INTEGER NOT NULL,
-            status TEXT NOT NULL,
-            scanned_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            vt_malicious INTEGER,
-            vt_suspicious INTEGER,
-            vt_harmless INTEGER,
-            vt_undetected INTEGER
-        )
-    """)
-
-    # Add new columns to existing databases if missing
-    cursor.execute("PRAGMA table_info(scans)")
-    existing_columns = [
-        column[1] for column in cursor.fetchall()
-    ]
-
-    new_columns = {
-        "vt_malicious": "INTEGER",
-        "vt_suspicious": "INTEGER",
-        "vt_harmless": "INTEGER",
-        "vt_undetected": "INTEGER"
-    }
-
-    for column, data_type in new_columns.items():
-
-        if column not in existing_columns:
-
-            cursor.execute(
-                f"ALTER TABLE scans ADD COLUMN {column} {data_type}"
+    with get_connection() as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS scans (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                url TEXT NOT NULL,
+                hostname TEXT,
+                registered_domain TEXT,
+                verdict TEXT NOT NULL,
+                explanation TEXT,
+                local_indicators TEXT,
+                vt_url_report TEXT,
+                vt_domain_report TEXT,
+                safe_browsing_report TEXT,
+                scanned_at TEXT DEFAULT CURRENT_TIMESTAMP
             )
+        """)
+        # Upgrade older project databases without deleting their old records.
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(scans)")}
+        additions = {
+            "hostname": "TEXT",
+            "registered_domain": "TEXT",
+            "verdict": "TEXT",
+            "explanation": "TEXT",
+            "local_indicators": "TEXT",
+            "vt_url_report": "TEXT",
+            "vt_domain_report": "TEXT",
+            "safe_browsing_report": "TEXT",
+        }
+        for name, kind in additions.items():
+            if name not in columns:
+                conn.execute(f"ALTER TABLE scans ADD COLUMN {name} {kind}")
+        # Preserve legacy status in verdict for old records.
+        conn.execute("UPDATE scans SET verdict = status WHERE verdict IS NULL AND status IS NOT NULL")
 
-    conn.commit()
-    conn.close()
 
-
-def save_scan(url, score, status, vt_result=None):
-
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    vt_malicious = None
-    vt_suspicious = None
-    vt_harmless = None
-    vt_undetected = None
-
-    if vt_result and vt_result.get("success"):
-
-        vt_malicious = vt_result.get("malicious", 0)
-        vt_suspicious = vt_result.get("suspicious", 0)
-        vt_harmless = vt_result.get("harmless", 0)
-        vt_undetected = vt_result.get("undetected", 0)
-
-    cursor.execute("""
-        INSERT INTO scans (
-            url,
-            score,
-            status,
-            vt_malicious,
-            vt_suspicious,
-            vt_harmless,
-            vt_undetected
+def save_scan(url, analysis, vt_results, safe_result, verdict):
+    values = {
+        "url": url,
+        "hostname": analysis.get("hostname"),
+        "registered_domain": analysis.get("registered_domain"),
+        "verdict": verdict.get("verdict"),
+        "explanation": verdict.get("explanation"),
+        "local_indicators": json.dumps(analysis.get("indicators", []), ensure_ascii=False),
+        "vt_url_report": json.dumps(vt_results.get("url_report", {}), ensure_ascii=False),
+        "vt_domain_report": json.dumps(vt_results.get("domain_report", {}), ensure_ascii=False),
+        "safe_browsing_report": json.dumps(safe_result, ensure_ascii=False),
+    }
+    with get_connection() as conn:
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(scans)")}
+        # Older versions declared score/status as NOT NULL. Populate those legacy
+        # columns too so existing databases remain writable after the upgrade.
+        if "score" in columns:
+            values["score"] = 0
+        if "status" in columns:
+            values["status"] = verdict.get("verdict")
+        names = [name for name in values if name in columns]
+        placeholders = ", ".join("?" for _ in names)
+        conn.execute(
+            f"INSERT INTO scans ({', '.join(names)}) VALUES ({placeholders})",
+            tuple(values[name] for name in names),
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-    """, (
-        url,
-        score,
-        status,
-        vt_malicious,
-        vt_suspicious,
-        vt_harmless,
-        vt_undetected
-    ))
-
-    conn.commit()
-    conn.close()
 
 
-def get_scans(include_virustotal=False):
-
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    if include_virustotal:
-
-        cursor.execute("""
-            SELECT
-                id,
-                url,
-                score,
-                status,
-                scanned_at,
-                vt_malicious,
-                vt_suspicious,
-                vt_harmless,
-                vt_undetected
-            FROM scans
-            ORDER BY id DESC
-        """)
-
-    else:
-
-        cursor.execute("""
-            SELECT id, url, score, status, scanned_at
-            FROM scans
-            ORDER BY id DESC
-        """)
-
-    records = cursor.fetchall()
-    conn.close()
-
-    return records
+def get_scans():
+    with get_connection() as conn:
+        return [dict(row) for row in conn.execute(
+            "SELECT * FROM scans ORDER BY id DESC"
+        ).fetchall()]
 
 
 def delete_scan(scan_id):
-
-    conn = get_connection()
-    cursor = conn.cursor()
-
-    cursor.execute(
-        "DELETE FROM scans WHERE id = ?",
-        (scan_id,)
-    )
-
-    conn.commit()
-
-    deleted = cursor.rowcount
-
-    conn.close()
-
-    return deleted
-
+    with get_connection() as conn:
+        cursor = conn.execute("DELETE FROM scans WHERE id = ?", (scan_id,))
+        return cursor.rowcount

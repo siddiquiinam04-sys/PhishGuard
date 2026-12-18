@@ -1,163 +1,157 @@
+"""URL parsing and explainable structural indicators.
 
-import re
+These indicators are supporting context only. They do not independently prove
+that a URL is malicious or safe.
+"""
 import ipaddress
-from urllib.parse import urlparse
+import re
+from urllib.parse import urlsplit, urlunsplit
 
-SUSPICIOUS_WORDS = [
-    "login",
-    "verify",
-    "update",
-    "account",
-    "secure",
-    "banking",
-    "confirm",
-    "password",
-    "signin",
-    "wallet"
-]
+try:
+    import tldextract
+    # Use the bundled Public Suffix List snapshot; avoid a network fetch during scans.
+    _EXTRACT = tldextract.TLDExtract(suffix_list_urls=())
+except ImportError:  # Allows basic operation before dependencies are installed.
+    _EXTRACT = None
+
+_MULTI_LABEL_SUFFIXES = {
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au",
+    "org.au", "co.in", "firm.in", "net.in", "org.in", "gen.in",
+    "com.br", "com.cn", "com.sg", "co.jp", "co.nz",
+}
 
 
-def analyze_url(url):
-
-    score = 0
-    indicators = []
-
-    # 1. Empty URL validation
-    if not isinstance(url, str) or not url.strip():
-        return {
-            "valid": False,
-            "score": 0,
-            "status": "Invalid URL",
-            "indicators": ["URL cannot be empty"],
-            "hostname": ""
-        }
-
-    url = url.strip()
-
-    # 2. Normalize URL
-    if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", url):
-        url = "https://" + url
-
-    # 3. Parse URL
-    try:
-        parsed = urlparse(url)
-        hostname = parsed.hostname
-
-        if not hostname or parsed.scheme not in ["http", "https"]:
-            raise ValueError()
-
-        # Validate port
-        _ = parsed.port
-
-    except ValueError:
-        return {
-            "valid": False,
-            "score": 0,
-            "status": "Invalid URL",
-            "indicators": ["Invalid URL or hostname"],
-            "hostname": ""
-        }
-
-    # 4. Validate hostname
-    is_ip = False
-
-    try:
-        ipaddress.ip_address(hostname)
-        is_ip = True
-    except ValueError:
-        try:
-            hostname.encode("idna")
-        except UnicodeError:
-            return {
-                "valid": False,
-                "score": 0,
-                "status": "Invalid URL",
-                "indicators": ["Invalid hostname"],
-                "hostname": hostname
-            }
-
-        if (
-            len(hostname) > 253
-            or not re.fullmatch(
-                r"(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)(?:\.(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?))*",
-                hostname
-            )
-        ):
-            return {
-                "valid": False,
-                "score": 0,
-                "status": "Invalid URL",
-                "indicators": ["Invalid hostname format"],
-                "hostname": hostname
-            }
-
-    # 5. HTTPS check
-    if parsed.scheme.lower() != "https":
-        score += 15
-        indicators.append("Website does not use HTTPS")
-
-    # 6. IP address check
-    if is_ip:
-        score += 30
-        indicators.append("URL uses an IP address instead of a domain")
-
-    # 7. @ symbol check
-    if "@" in parsed.netloc:
-        score += 25
-        indicators.append("URL contains @ symbol in authority")
-
-    # 8. URL length check
-    if len(url) > 200:
-        score += 10
-        indicators.append("Extremely long URL")
-
-    # 9. Suspicious keywords
-    url_lower = url.lower()
-
-    found_words = [
-        word for word in SUSPICIOUS_WORDS
-        if word in url_lower
-    ]
-
-    if found_words:
-        score += min(len(found_words) * 5, 15)
-        indicators.append(
-            "Suspicious keywords: " + ", ".join(found_words)
-        )
-
-    # 10. Domain hyphens
-    if not is_ip and hostname.count("-") >= 2:
-        score += 10
-        indicators.append("Multiple hyphens in domain")
-
-    # 11. Multiple subdomains
-    if not is_ip and len(hostname.split(".")) >= 4:
-        score += 10
-        indicators.append("Multiple subdomains detected")
-
-    # 12. Punycode check
-    if "xn--" in hostname.lower():
-        score += 20
-        indicators.append("Punycode domain detected")
-
-    # 13. Limit score
-    score = min(score, 100)
-
-    # 14. Risk classification
-    if score >= 70:
-        status = "High Risk"
-    elif score >= 25:
-        status = "Suspicious"
+def _domain_parts(hostname):
+    if _EXTRACT is not None:
+        extracted = _EXTRACT(hostname)
+        domain = extracted.top_domain_under_public_suffix or hostname
+        return domain, extracted.subdomain, extracted.suffix
+    labels = hostname.split(".")
+    suffix = ".".join(labels[-2:]) if len(labels) >= 2 and ".".join(labels[-2:]) in _MULTI_LABEL_SUFFIXES else (labels[-1] if len(labels) >= 2 else "")
+    suffix_count = len(suffix.split(".")) if suffix else 0
+    domain_count = 1 if suffix_count else len(labels)
+    if suffix_count and len(labels) > suffix_count:
+        domain = ".".join(labels[-(suffix_count + 1):])
+        subdomain = ".".join(labels[:-(suffix_count + 1)])
     else:
-        status = "Low Risk"
+        domain, subdomain = hostname, ""
+    return domain, subdomain, suffix
 
-    if not indicators:
-        indicators.append("No suspicious indicators found")
 
-    return {
-        "valid": True,
-        "score": score,
-        "status": status,
-        "indicators": indicators,
-        "hostname": hostname
-    }
+SUSPICIOUS_TERMS = {
+    "account", "banking", "confirm", "login", "password",
+    "secure", "signin", "verify", "wallet",
+}
+
+
+def analyze_url(raw_url: str) -> dict:
+    """Validate a submitted HTTP(S) URL and extract URL/domain components."""
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        return {"valid": False, "error": "Please enter a URL."}
+
+    candidate = raw_url.strip()
+    if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", candidate):
+        candidate = "https://" + candidate
+
+    try:
+        parsed = urlsplit(candidate)
+        scheme = parsed.scheme.lower()
+        if scheme not in {"http", "https"}:
+            raise ValueError("Only HTTP and HTTPS URLs are supported.")
+        if not parsed.hostname:
+            raise ValueError("The URL must contain a hostname.")
+        if parsed.username is not None or parsed.password is not None:
+            raise ValueError("Do not submit URLs containing embedded usernames or passwords.")
+        # Accessing .port validates malformed/out-of-range ports.
+        port = parsed.port
+        hostname = parsed.hostname.rstrip(".").lower()
+        if not hostname:
+            raise ValueError("The hostname is empty.")
+
+        try:
+            ipaddress.ip_address(hostname)
+            is_ip = True
+        except ValueError:
+            is_ip = False
+            try:
+                ascii_hostname = hostname.encode("idna").decode("ascii")
+            except UnicodeError as exc:
+                raise ValueError("The hostname contains invalid international characters.") from exc
+            if len(ascii_hostname) > 253:
+                raise ValueError("The hostname is too long.")
+            labels = ascii_hostname.split(".")
+            if any(
+                not label or len(label) > 63
+                or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label)
+                for label in labels
+            ):
+                raise ValueError("The hostname format is invalid.")
+            hostname = ascii_hostname
+
+        # Keep the submitted URL for reputation lookups, but remove surrounding whitespace.
+        normalized_url = urlunsplit((
+            scheme, parsed.netloc, parsed.path or "/", parsed.query, parsed.fragment
+        ))
+        if is_ip:
+            registered_domain = hostname
+            subdomain = ""
+            suffix = ""
+        else:
+            registered_domain, subdomain, suffix = _domain_parts(hostname)
+
+        indicators = []
+        if scheme != "https":
+            indicators.append({
+                "name": "Unencrypted HTTP scheme",
+                "detail": "The URL uses HTTP rather than HTTPS. This is a transport-security weakness, not proof of phishing."
+            })
+        if is_ip:
+            indicators.append({
+                "name": "IP address used as host",
+                "detail": "The URL uses an IP address instead of a registered domain. This can be legitimate, but deserves context."
+            })
+        if parsed.username or parsed.password or "@" in parsed.netloc:
+            indicators.append({
+                "name": "User information in URL authority",
+                "detail": "The authority contains user-info syntax, which can be used to make a URL visually misleading."
+            })
+        if "xn--" in hostname:
+            indicators.append({
+                "name": "Punycode hostname",
+                "detail": "The hostname contains an IDN punycode label. This is not automatically malicious."
+            })
+        if len(normalized_url) > 200:
+            indicators.append({
+                "name": "Unusually long URL",
+                "detail": "The URL is longer than 200 characters. Length alone does not establish maliciousness."
+            })
+
+        lower_parts = " ".join([hostname, parsed.path, parsed.query]).lower()
+        found_terms = sorted(term for term in SUSPICIOUS_TERMS if term in lower_parts)
+        if found_terms:
+            indicators.append({
+                "name": "Potentially sensitive words in URL",
+                "detail": "Found: " + ", ".join(found_terms) + ". These words are common on legitimate sites too."
+            })
+
+        if not indicators:
+            indicators.append({
+                "name": "No structural warning indicators",
+                "detail": "No indicators from this limited local checklist were found. This is not a safety verdict."
+            })
+
+        return {
+            "valid": True,
+            "submitted_url": normalized_url,
+            "scheme": scheme,
+            "hostname": hostname,
+            "registered_domain": registered_domain,
+            "subdomain": subdomain,
+            "public_suffix": suffix,
+            "port": port,
+            "is_ip": is_ip,
+            "path": parsed.path or "/",
+            "indicators": indicators,
+        }
+    except ValueError as exc:
+        return {"valid": False, "error": str(exc)}
