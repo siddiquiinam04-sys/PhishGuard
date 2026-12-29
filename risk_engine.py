@@ -1,75 +1,37 @@
-"""Evidence-based verdict aggregation. No arbitrary weighted score is used."""
-
-
+"Transparent evidence aggregation; no arbitrary weighted score."
 def _stats(report):
     return report.get("stats", {}) if report.get("status") == "success" else {}
-
-
-def determine_verdict(vt_results: dict, safe_browsing: dict) -> dict:
-    url_report = vt_results.get("url_report", {})
-    domain_report = vt_results.get("domain_report", {})
-    url_stats = _stats(url_report)
-    domain_stats = _stats(domain_report)
-    reasons = []
-
-    vt_malicious = url_stats.get("malicious", 0) + domain_stats.get("malicious", 0)
-    vt_suspicious = url_stats.get("suspicious", 0) + domain_stats.get("suspicious", 0)
-    google_match = (
-        safe_browsing.get("status") == "success"
-        and safe_browsing.get("matched") is True
-    )
-
-    if google_match:
-        reasons.append("Google Safe Browsing returned a threat-list match for the submitted URL.")
-    if vt_malicious:
-        reasons.append(
-            f"VirusTotal reported {vt_malicious} malicious engine detection(s) across available URL/domain reports."
-        )
-    if vt_suspicious:
-        reasons.append(
-            f"VirusTotal reported {vt_suspicious} suspicious engine detection(s) across available URL/domain reports."
-        )
-
-    if google_match or vt_malicious > 0:
-        verdict = "High Risk"
-        explanation = "At least one threat-intelligence source returned a positive malicious/threat match."
-        evidence_level = "Positive threat evidence"
-    elif vt_suspicious > 0:
-        verdict = "Suspicious"
-        explanation = "VirusTotal returned suspicious detections, but no positive Google Safe Browsing or VirusTotal malicious match was found."
-        evidence_level = "Suspicious evidence"
+def determine_verdict(vt_results, safe_browsing, urlhaus=None):
+    urlhaus = urlhaus or {"status":"not_configured"}
+    ur, dr = vt_results.get("url_report", {}), vt_results.get("domain_report", {})
+    us, ds = _stats(ur), _stats(dr)
+    um, dm = int(us.get("malicious",0) or 0), int(ds.get("malicious",0) or 0)
+    ux, dx = int(us.get("suspicious",0) or 0), int(ds.get("suspicious",0) or 0)
+    gm = safe_browsing.get("status") == "success" and safe_browsing.get("matched") is True
+    hm = urlhaus.get("status") == "success" and urlhaus.get("listed") is True
+    reasons=[]
+    if gm: reasons.append("Google Safe Browsing returned a threat-list match for the submitted URL.")
+    if um: reasons.append(f"VirusTotal exact-URL report: {um} malicious engine detection(s).")
+    if dm: reasons.append(f"VirusTotal registered-domain report: {dm} malicious engine detection(s).")
+    if ux: reasons.append(f"VirusTotal exact-URL report: {ux} suspicious engine detection(s).")
+    if dx: reasons.append(f"VirusTotal registered-domain report: {dx} suspicious engine detection(s).")
+    if hm: reasons.append("URLhaus lists the submitted URL in its malware URL database.")
+    if gm or um+dm>0 or hm:
+        verdict, explanation, level = "High Risk", "At least one threat-intelligence source returned a positive threat signal.", "Positive threat evidence"
+    elif ux+dx>0:
+        verdict, explanation, level = "Suspicious", "VirusTotal returned suspicious detections, but no malicious or threat-list match was returned.", "Suspicious evidence"
     else:
-        # A negative result is only meaningful if all configured sources returned
-        # a successful answer and both VT objects were found.
-        complete = (
-            url_report.get("status") == "success"
-            and domain_report.get("status") in {"success", "not_applicable"}
-            and safe_browsing.get("status") == "success"
-        )
-        if complete:
-            verdict = "Low Observed Risk"
-            explanation = (
-                "The configured lookups completed and returned no known threat matches. "
-                "This does not prove the URL is safe or rule out new/undetected threats."
-            )
-            evidence_level = "No known match in checked sources"
+        core = ur.get("status")=="success" and dr.get("status") in {"success","not_applicable"} and safe_browsing.get("status")=="success"
+        optional = urlhaus.get("status") in {"success","not_configured"}
+        if core and optional:
+            verdict, explanation, level = "Low Observed Risk", "All configured lookups completed without a known match. This does not prove the URL is safe.", "No known match in checked sources"
+            reasons.append("No positive threat match was returned by the completed checks.")
         else:
-            verdict = "Insufficient Data"
-            explanation = (
-                "The available sources did not provide enough complete evidence for a low-risk verdict. "
-                "Check API configuration, quotas, and whether reports exist."
-            )
-            evidence_level = "Incomplete evidence"
-            reasons.append("At least one required intelligence lookup was missing, unavailable, or had no existing report.")
-
-    if not reasons:
-        reasons.append("No positive threat match was returned by the available completed checks.")
-
-    return {
-        "verdict": verdict,
-        "explanation": explanation,
-        "evidence_level": evidence_level,
-        "reasons": reasons,
-        "vt_malicious": vt_malicious,
-        "vt_suspicious": vt_suspicious,
-    }
+            verdict, explanation, level = "Insufficient Data", "The available sources did not provide enough complete evidence. Check API configuration, quotas, and report availability.", "Incomplete evidence"
+            missing=[]
+            for name, report, allowed in [("VirusTotal URL",ur,{"success"}),("VirusTotal domain",dr,{"success","not_applicable"}),("Google Safe Browsing",safe_browsing,{"success"}),("URLhaus",urlhaus,{"success","not_configured"})]:
+                if report.get("status") not in allowed: missing.append(name)
+            reasons.append("Incomplete source evidence: "+(", ".join(missing) or "one or more required checks")+".")
+    return {"verdict":verdict,"explanation":explanation,"evidence_level":level,"reasons":reasons,
+        "vt_url_malicious":um,"vt_domain_malicious":dm,"vt_url_suspicious":ux,"vt_domain_suspicious":dx,
+        "vt_malicious":um+dm,"vt_suspicious":ux+dx,"google_match":gm,"urlhaus_match":hm}
