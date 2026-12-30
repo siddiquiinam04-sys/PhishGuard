@@ -22,6 +22,10 @@ PhishGuard is a student cybersecurity project that combines URL parsing, VirusTo
 
 **Important:** Low Observed Risk is not a guarantee of safety. A zero-detection report does not prove a URL is benign. VirusTotal counts are detections from participating engines, not a calibrated probability.
 
+## Additional intelligence source
+
+URLhaus checks the submitted URL against its malware URL database. Configure `URLHAUS_AUTH_KEY` in `.env`. Missing URLhaus configuration is shown as optional; an API failure after configuration prevents a clean low-observed-risk result.
+
 ## Technologies
 
 - Python
@@ -97,10 +101,12 @@ PhishGuard/
 ├── detector.py
 ├── virustotal.py
 ├── safe_browsing.py
+├── urlhaus.py
 ├── risk_engine.py
 ├── database.py
 ├── test_detector.py
 ├── test_risk_engine.py
+├── test_urlhaus.py
 ├── test_virustotal.py
 ├── requirements.txt
 ├── .env.example
