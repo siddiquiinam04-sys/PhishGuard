@@ -56,9 +56,10 @@ Add your own API keys to `.env`:
 ```env
 VT_API_KEY=your_virustotal_api_key
 GOOGLE_SAFE_BROWSING_API_KEY=your_google_safe_browsing_api_key
+URLHAUS_AUTH_KEY=your_urlhaus_auth_key
 ```
 
-Never commit `.env` or share API keys. Keep `.env.example` as placeholders only.
+URLhaus is an additional malware-URL source. Its key is optional: if omitted, the dashboard reports it as not configured and does not treat that missing optional source as a clean result by itself. Add a URLhaus Auth-Key if you want this lookup enabled.\n\nNever commit `.env` or share API keys. Keep `.env.example` as placeholders only.
 
 ## Run
 
