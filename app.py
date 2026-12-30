@@ -7,6 +7,7 @@ from virustotal import check_url_and_domain
 from safe_browsing import check_safe_browsing
 from risk_engine import determine_verdict
 from database import create_table, save_scan, get_scans, delete_scan
+from urlhaus import check_urlhaus
 
 st.set_page_config(page_title="PhishGuard | Threat Intelligence", page_icon="🛡️", layout="wide")
 create_table()
@@ -82,8 +83,9 @@ elif page == "URL Scanner":
                     analysis["submitted_url"], analysis["registered_domain"], analysis["is_ip"]
                 )
                 sb_result = check_safe_browsing(analysis["submitted_url"])
-                verdict = determine_verdict(vt_results, sb_result)
-            save_scan(analysis["submitted_url"], analysis, vt_results, sb_result, verdict)
+                urlhaus_result = check_urlhaus(analysis["submitted_url"])
+                verdict = determine_verdict(vt_results, sb_result, urlhaus_result)
+            save_scan(analysis["submitted_url"], analysis, vt_results, sb_result, verdict, urlhaus_result)
 
             st.divider()
             st.subheader("Investigation summary")
@@ -120,7 +122,14 @@ elif page == "URL Scanner":
             show_source_report("Safe Browsing result", sb_result)
 
             st.divider()
-            st.subheader("4. Local structural observations")
+            st.subheader("4. URLhaus malware URL intelligence")
+            show_source_report("URLhaus result", urlhaus_result)
+            if urlhaus_result.get("status") == "success" and urlhaus_result.get("listed"):
+                st.write(f"**Threat:** `{urlhaus_result.get('threat', 'Not supplied')}`")
+                st.write(f"**URL status:** `{urlhaus_result.get('url_status', 'Not supplied')}`")
+
+            st.divider()
+            st.subheader("5. Local structural observations")
             st.caption("These are explainable URL characteristics, not proof of malicious activity and not weighted into an arbitrary score.")
             for item in analysis["indicators"]:
                 st.markdown(f"**{item['name']}**")
@@ -131,6 +140,7 @@ elif page == "URL Scanner":
                     "url_analysis": analysis,
                     "virustotal": vt_results,
                     "google_safe_browsing": sb_result,
+                    "urlhaus": urlhaus_result,
                     "verdict": verdict,
                 })
 
@@ -163,7 +173,7 @@ elif page == "Scan History":
         )
         st.download_button(
             "Download CSV report",
-            filtered.drop(columns=["local_indicators", "vt_url_report", "vt_domain_report", "safe_browsing_report"], errors="ignore").to_csv(index=False).encode("utf-8"),
+            filtered.drop(columns=["local_indicators", "vt_url_report", "vt_domain_report", "safe_browsing_report", "urlhaus_report"], errors="ignore").to_csv(index=False).encode("utf-8"),
             file_name="phishguard_scan_history.csv",
             mime="text/csv",
         )
